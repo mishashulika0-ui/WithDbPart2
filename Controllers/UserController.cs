@@ -11,7 +11,7 @@ using p48_lessons_asp.Models.UserRequestModels;
 using p48_lessons_asp.Services.Email;
 using p48_lessons_asp.Services.Kdf;
 using p48_lessons_asp.Services.Random;
-using p48_lessons_asp.Services.Token;
+using p48_lessons_asp.Services.Token;G
 
 namespace p48_lessons_asp.Controllers
 {
@@ -41,7 +41,6 @@ namespace p48_lessons_asp.Controllers
         }
     }
 
-    // --- Моделі для підтвердження email (додані прямо сюди, щоб не створювати нових файлів) ---
     public class ConfirmEmailRequest
     {
         public string Code { get; set; } = string.Empty;
