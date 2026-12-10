@@ -11,7 +11,7 @@ using p48_lessons_asp.Models.UserRequestModels;
 using p48_lessons_asp.Services.Email;
 using p48_lessons_asp.Services.Kdf;
 using p48_lessons_asp.Services.Random;
-using p48_lessons_asp.Services.Token;G
+using p48_lessons_asp.Services.Token;
 
 namespace p48_lessons_asp.Controllers
 {
