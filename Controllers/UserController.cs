@@ -41,6 +41,35 @@ namespace p48_lessons_asp.Controllers
         }
     }
 
+    // --- Моделі для підтвердження email (додані прямо сюди, щоб не створювати нових файлів) ---
+    public class ConfirmEmailRequest
+    {
+        public string Code { get; set; } = string.Empty;
+    }
+
+    public class ConfirmEmailValidator : AbstractValidator<ConfirmEmailRequest>
+    {
+        public ConfirmEmailValidator()
+        {
+            RuleFor(x => x.Code).NotEmpty().WithMessage("Code is required")
+                .Length(6).WithMessage("Code must be 6 characters");
+        }
+    }
+
+    public class ResendEmailRequest
+    {
+        public string Email { get; set; } = string.Empty;
+    }
+
+    public class ResendEmailValidator : AbstractValidator<ResendEmailRequest>
+    {
+        public ResendEmailValidator()
+        {
+            RuleFor(x => x.Email).NotEmpty().EmailAddress().WithMessage("Valid email is required");
+        }
+    }
+    // ---------------------------------------------------------------------------------------
+
     [Route("api/[controller]")]
     [ApiController]
     public class UserController : ControllerBase
@@ -48,6 +77,8 @@ namespace p48_lessons_asp.Controllers
         private readonly DataContext _db;
         private readonly IValidator<CreateUserRequest> _userValidator;
         private readonly IValidator<UpdateProfileRequest> _profileValidator;
+        private readonly IValidator<ConfirmEmailRequest> _confirmValidator;
+        private readonly IValidator<ResendEmailRequest> _resendValidator;
         private readonly IKdfService _kdfService;
         private readonly IRandomService _randomService;
         private readonly ILogger<UserController> _logger;
@@ -59,6 +90,8 @@ namespace p48_lessons_asp.Controllers
             DataContext db,
             IValidator<CreateUserRequest> userValidator,
             IValidator<UpdateProfileRequest> profileValidator,
+            IValidator<ConfirmEmailRequest> confirmValidator,
+            IValidator<ResendEmailRequest> resendValidator,
             IRandomService randomService,
             IKdfService kdfService,
             ILogger<UserController> logger,
@@ -69,6 +102,8 @@ namespace p48_lessons_asp.Controllers
             _db = db;
             _userValidator = userValidator;
             _profileValidator = profileValidator;
+            _confirmValidator = confirmValidator;
+            _resendValidator = resendValidator;
             _randomService = randomService;
             _kdfService = kdfService;
             _logger = logger;
@@ -91,6 +126,10 @@ namespace p48_lessons_asp.Controllers
 
             if (user == null)
                 return NotFound(new { StatusCode = 404, Message = "User not found" });
+
+            // Перевірка підтвердження email
+            if (!user.IsEmailConfirmed)
+                return new ObjectResult(new { StatusCode = 403, Message = "Email not confirmed. Please confirm your email." }) { StatusCode = 403 };
 
             return Ok(new
             {
@@ -122,6 +161,10 @@ namespace p48_lessons_asp.Controllers
             var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId && u.DeletedAt == null);
             if (user == null)
                 return NotFound(new { StatusCode = 404, Message = "User not found" });
+
+            // Перевірка підтвердження email
+            if (!user.IsEmailConfirmed)
+                return new ObjectResult(new { StatusCode = 403, Message = "Email not confirmed. Please confirm your email." }) { StatusCode = 403 };
 
             user.FirstName = model.FirstName;
             user.LaststName = model.LaststName;
@@ -159,7 +202,9 @@ namespace p48_lessons_asp.Controllers
                 PasswordSalt = salt,
                 Email = model.Email,
                 EmailVerificationCode = _randomService.ConfirmCode(6),
-                EmailVerificationCodeExpires = DateTime.UtcNow.AddMinutes(10)
+                EmailVerificationCodeExpires = DateTime.UtcNow.AddMinutes(10),
+                IsEmailConfirmed = false,
+                EmailCodeAttempts = 0
             };
 
             var sendResult = await _emailService.SendEmailAsync(
@@ -178,7 +223,7 @@ namespace p48_lessons_asp.Controllers
                 return new ObjectResult(new
                 {
                     StatusCode = 201,
-                    Message = "User created",
+                    Message = "User created. Please confirm your email.",
                     Data = _mapper.Map<UserDto>(newUser),
                     Tokens = tokenPairData
                 }) { StatusCode = 201 };
@@ -193,6 +238,81 @@ namespace p48_lessons_asp.Controllers
                     data = (object)null!
                 }) { StatusCode = StatusCodes.Status503ServiceUnavailable };
             }
+        }
+
+        [HttpPost("confirm-email")]
+        public async Task<IActionResult> ConfirmEmail([FromBody] ConfirmEmailRequest model)
+        {
+            var validationResult = await _confirmValidator.GetErrorsAsync(model);
+            if (validationResult != null)
+            {
+                return new ObjectResult(validationResult) { StatusCode = 400 };
+            }
+
+            var user = await _db.Users.FirstOrDefaultAsync(u => u.EmailVerificationCode == model.Code && u.DeletedAt == null);
+
+            if (user == null)
+            {
+                return new ObjectResult(new { StatusCode = 404, Message = "Invalid confirmation code" }) { StatusCode = 404 };
+            }
+
+            if (user.IsEmailConfirmed)
+            {
+                return new ObjectResult(new { StatusCode = 400, Message = "Email already confirmed" }) { StatusCode = 400 };
+            }
+
+            if (user.EmailVerificationCodeExpires < DateTime.UtcNow)
+            {
+                return new ObjectResult(new { StatusCode = 400, Message = "Confirmation code has expired. Please request a new one." }) { StatusCode = 400 };
+            }
+
+            if (user.EmailCodeAttempts >= 5)
+            {
+                return new ObjectResult(new { StatusCode = 403, Message = "Too many attempts. Please request a new code." }) { StatusCode = 403 };
+            }
+
+            user.IsEmailConfirmed = true;
+            user.EmailVerificationCode = null;
+            user.EmailVerificationCodeExpires = null;
+            user.EmailCodeAttempts = 0;
+
+            await _db.SaveChangesAsync();
+
+            return new ObjectResult(new { StatusCode = 200, Message = "Email confirmed successfully" }) { StatusCode = 200 };
+        }
+
+        [HttpPost("resend-confirmation")]
+        public async Task<IActionResult> ResendConfirmation([FromBody] ResendEmailRequest model)
+        {
+            var validationResult = await _resendValidator.GetErrorsAsync(model);
+            if (validationResult != null)
+            {
+                return new ObjectResult(validationResult) { StatusCode = 400 };
+            }
+
+            var user = await _db.Users.FirstOrDefaultAsync(u => u.Email == model.Email && u.DeletedAt == null);
+
+            if (user == null)
+            {
+                // Не розкриваємо, чи існує користувач
+                return new ObjectResult(new { StatusCode = 200, Message = "If the email exists, a new code has been sent." }) { StatusCode = 200 };
+            }
+
+            if (user.IsEmailConfirmed)
+            {
+                return new ObjectResult(new { StatusCode = 400, Message = "Email already confirmed" }) { StatusCode = 400 };
+            }
+
+            var newCode = _randomService.ConfirmCode(6);
+            user.EmailVerificationCode = newCode;
+            user.EmailVerificationCodeExpires = DateTime.UtcNow.AddMinutes(10);
+            user.EmailCodeAttempts = 0;
+
+            await _db.SaveChangesAsync();
+
+            await _emailService.SendEmailAsync(user.Email, "Confirm your email", $"Your new confirmation code is: {newCode}");
+
+            return new ObjectResult(new { StatusCode = 200, Message = "New confirmation code sent" }) { StatusCode = 200 };
         }
 
         [Authorize(Roles = "Admin")]
